@@ -65,12 +65,13 @@ export async function mkdirAt(root: DirHandle, path: string): Promise<void> {
   await dirAt(root, path, true);
 }
 
+/** Never recursive: a folder can hold files that were too large or binary to load. */
 export async function removeAt(root: DirHandle, path: string): Promise<void> {
   try {
     const dir = await dirAt(root, parentOf(path), false);
-    await dir.removeEntry(path.slice(path.lastIndexOf("/") + 1), { recursive: true });
+    await dir.removeEntry(path.slice(path.lastIndexOf("/") + 1));
   } catch {
-    /* already gone */
+    /* already gone, or a folder that still holds files the app never loaded */
   }
 }
 
@@ -79,5 +80,7 @@ export async function mirrorDiff(root: DirHandle, prev: VfsState, next: VfsState
   for (const d of next.dirs) if (!prev.dirs.includes(d)) await mkdirAt(root, d);
   for (const [p, c] of Object.entries(next.files)) if (prev.files[p] !== c) await writeFileAt(root, p, c);
   for (const p of Object.keys(prev.files)) if (!(p in next.files)) await removeAt(root, p);
-  for (const d of prev.dirs) if (!next.dirs.includes(d)) await removeAt(root, d);
+  // Deepest first, so emptied parents can go too.
+  const gone = prev.dirs.filter((d) => !next.dirs.includes(d)).sort((a, b) => b.length - a.length);
+  for (const d of gone) await removeAt(root, d);
 }

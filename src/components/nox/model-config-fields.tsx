@@ -304,6 +304,7 @@ export function ModelConfigFields({
                   updateActiveState({
                     ...assignment,
                     localEndpoint: e.target.value,
+                    endpoint: e.target.value,
                   })
                 }
                 placeholder="http://127.0.0.1:11434"

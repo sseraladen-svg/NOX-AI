@@ -150,10 +150,7 @@ export function SingleModePage() {
         limits={chat.confirmLimits}
         mode={mm.mode}
         onContinue={chat.onConfirmContinue}
-        onCancel={() => {
-          chat.setConfirmOpen(false);
-          chat.setPendingText(null);
-        }}
+        onCancel={chat.onConfirmCancel}
         onSwitchToSingle={chat.onConfirmSwitchToSingle}
         classification={chat.confirmClassification}
         request={chat.pendingText}

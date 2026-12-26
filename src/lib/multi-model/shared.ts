@@ -30,9 +30,9 @@ function normalizeOllamaEndpoint(endpoint?: string): string {
 // Helper to resolve the correct endpoint field based on connection type
 // This is the single source of truth for which endpoint field to use
 function resolveEndpoint(a: ModelAssignment): string | undefined {
-  const raw = a.connectionType === "API" ? a.apiEndpoint : a.localEndpoint;
-  // LOCAL endpoints (Ollama bridge) legitimately use 127.0.0.1; only API endpoints must be public.
-  return raw ? assertSafeEndpoint(raw, a.connectionType === "API") : raw;
+  const raw = (a.connectionType === "LOCAL" ? a.localEndpoint : a.apiEndpoint) || a.endpoint;
+  // Only the Ollama bridge may use 127.0.0.1; everything else must be public.
+  return raw ? assertSafeEndpoint(raw, !needsClientOllama(a)) : raw;
 }
 
 // Migration function to auto-heal legacy endpoint field

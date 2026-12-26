@@ -1,6 +1,7 @@
 import { NextRequest,NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { isMaskedApiKey } from "@/lib/crypto";
+import { sameDestination } from "@/lib/key-reuse";
 import {
 getConfigInternal,
 testAssignment,
@@ -42,7 +43,7 @@ export async function POST(req: NextRequest) {
             : real.featureConfigs?.[body.id as keyof typeof real.featureConfigs] ||
               real.specialistConfigs?.[body.id as keyof typeof real.specialistConfigs];
 
-      if (resolved?.apiKey) {
+      if (resolved?.apiKey && sameDestination(resolved, assignment)) {
         assignment = { ...assignment, apiKey: resolved.apiKey };
       } else {
         return NextResponse.json({

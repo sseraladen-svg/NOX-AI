@@ -1,3 +1,4 @@
+import { sameDestination } from "@/lib/key-reuse";
 import "server-only";
 import { db } from "@/lib/db";
 import { encryptApiKey, decryptApiKey, maskApiKey, isMaskedApiKey } from "@/lib/crypto";
@@ -215,6 +216,7 @@ export async function saveConfig(
       if (existingJson) {
         try {
           const existingAssign = JSON.parse(existingJson) as ModelAssignment;
+          if (!sameDestination(existingAssign, migrated)) return { ...migrated, apiKey: undefined };
           const decrypted = existingAssign.apiKey ? decryptApiKey(existingAssign.apiKey) : undefined;
           return { ...migrated, apiKey: decrypted };
         } catch {
@@ -254,7 +256,8 @@ export async function saveConfig(
       if (!migrated.apiKey || isMaskedApiKey(migrated.apiKey)) {
         // Preserve the existing key for this role, but decrypt it before the
         // next encryptAssignment pass so we never double-encrypt a stored key.
-        const preserved = existingMap[k]?.apiKey ? decryptApiKey(existingMap[k].apiKey) : undefined;
+        const old = existingMap[k];
+        const preserved = old?.apiKey && sameDestination(old, migrated) ? decryptApiKey(old.apiKey) : undefined;
         out[k] = { ...migrated, apiKey: preserved };
       } else {
         out[k] = migrated;

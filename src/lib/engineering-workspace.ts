@@ -5,6 +5,7 @@ import { promisify } from "util";
 import { existsSync,readFileSync,readdirSync,statSync,writeFileSync } from "fs";
 import { join,relative,resolve } from "path";
 import type { VerificationResult } from "@/lib/multi-model-types";
+import { engineeringWorkspaceAllowed } from "@/lib/local-only";
 
 const execFileAsync = promisify(execFile);
 const IGNORED = new Set([".git", ".next", "node_modules", "dist", "build", "coverage"]);
@@ -19,6 +20,8 @@ function workspaceRoot(): string {
 function safePath(filePath: string): string | null {
   const root = resolve(workspaceRoot());
   const target = resolve(root, filePath);
+  // Secrets, git internals and databases are never read or written.
+  if (/(^|[\\/])(\.env[^\\/]*|\.git|[^\\/]+\.(db|sqlite|pem|key))([\\/]|$)/i.test(target)) return null;
   return target === root || target.startsWith(`${root}\\`) || target.startsWith(`${root}/`) ? target : null;
 }
 
@@ -73,6 +76,7 @@ export function extractRequestedFiles(prompt: string): string[] {
 }
 
 export async function runEngineeringVerification(): Promise<VerificationResult[]> {
+  if (!engineeringWorkspaceAllowed()) return [];
   const commands = [
     { command: "npx tsc --noEmit", executable: "npx", args: ["tsc", "--noEmit"] },
     { command: "npm run lint", executable: "npm", args: ["run", "lint"] },
@@ -106,6 +110,7 @@ export async function runEngineeringVerification(): Promise<VerificationResult[]
 export function applyApprovedPatches(
   patches: Array<{ path?: unknown; content?: unknown }>
 ): string[] {
+  if (!engineeringWorkspaceAllowed()) return [];
   const changed: string[] = [];
   for (const patch of patches.slice(0, 20)) {
     if (typeof patch.path !== "string" || typeof patch.content !== "string") continue;
@@ -118,6 +123,7 @@ export function applyApprovedPatches(
 }
 
 export function buildEngineeringContext(prompt: string): string {
+  if (!engineeringWorkspaceAllowed()) return "";
   const requested = extractRequestedFiles(prompt);
   const matches = searchWorkspace(prompt.split(/\s+/).filter((word) => word.length > 4)[0] || "");
   const files = [...new Set([...requested, ...matches])];

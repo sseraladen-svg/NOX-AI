@@ -36,6 +36,7 @@ export function InlineEditBar() {
     try {
       const out = await requestEdit(text.trim(), model.getValueInRange(range), model.getLanguageId(), ctl.current.signal);
       if (!out) throw new Error("The model returned nothing.");
+      if (ed.getModel() !== model) throw new Error("You switched files, so the edit was not applied.");
       ed.pushUndoStop();
       ed.executeEdits("nox-inline-ai", [{ range, text: out, forceMoveMarkers: true }]);
       ed.pushUndoStop();

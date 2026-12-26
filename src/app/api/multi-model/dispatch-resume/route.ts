@@ -35,7 +35,8 @@ export async function POST(req: NextRequest) {
       body.browserLatencyMs
     );
 
-    if (result.ok && result.steps.length > 0) {
+    // An unfinished flow repeats its steps in the next reply, so record them only once.
+    if (result.ok && result.steps.length > 0 && !result.pendingClientExec) {
       try {
         await saveUsage(
           user.id,

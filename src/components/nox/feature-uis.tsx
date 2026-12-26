@@ -525,6 +525,14 @@ function ChatInputBar({
     setImageAttachment(undefined);
   };
 
+  // Send once: the attachment must not travel again with the next message.
+  const submit = () => {
+    if (sending || (!input.trim() && !imageAttachment)) return;
+    onSend(imageAttachment);
+    setImageAttachment(undefined);
+    setAttachmentName(null);
+  };
+
   return (
     <div className="rounded-2xl border border-border bg-card/40 backdrop-blur p-3">
       {(attachmentName || attachmentError) && (
@@ -592,7 +600,7 @@ function ChatInputBar({
                 onSendText(buildAnalysisPayload(input, lens, sources));
                 setSources([]);
               } else {
-                onSend(imageAttachment);
+                submit();
               }
             }
           }}
@@ -624,7 +632,7 @@ function ChatInputBar({
         />
         <Button
           size="icon"
-          onClick={() => onSend(imageAttachment)}
+          onClick={submit}
           disabled={sending || (!input.trim() && !imageAttachment)}
           className="h-9 w-9 shrink-0 bg-primary text-primary-foreground hover:bg-primary/90"
         >
@@ -1020,7 +1028,8 @@ export function VoiceFeatureUI({
     };
 
     recognitionRef.current = recognition;
-  }, [setInput]);
+    return () => recognition.abort();
+  }, [setInput, speechLang, continuous]);
 
   React.useEffect(() => {
     if (!recording) return;

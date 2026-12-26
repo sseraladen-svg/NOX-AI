@@ -170,11 +170,12 @@ export const useConversations = create<ConversationsStore>((set, get) => ({
     try {
       const res = await authFetch(`/api/conversations/get?id=${id}`);
       const json = await res.json();
-      if (json.ok) {
+      // A slower, older request must not overwrite the chat now on screen.
+      if (json.ok && get().activeId === id) {
         set({ activeMessages: json.item.messages || [] });
       }
     } finally {
-      set({ loadingMessages: false });
+      if (get().activeId === id) set({ loadingMessages: false });
     }
   },
 
@@ -245,6 +246,7 @@ export const useConversations = create<ConversationsStore>((set, get) => ({
 useConversations.subscribe((state, previousState) => {
   if (
     !isGuestSession() ||
+    state.loadingMessages ||
     !state.activeId ||
     state.activeId !== previousState.activeId ||
     state.activeMessages === previousState.activeMessages

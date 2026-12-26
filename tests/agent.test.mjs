@@ -118,11 +118,10 @@ test("agent: creates a file, runs it, finishes — one coder call per step, no p
 test("agent: plans for big tasks, reviews multi-file changes, review fixes apply", async () => {
   const h = harness({
     planning: ["Plan:\n1. /a.js\n2. /b.js"],
-    coding: ['<nox:write path="/a.js">\nA\n</nox:write><nox:write path="/b.js">\nB\n</nox:write>', "<nox:done>built</nox:done>"],
-    engineering: ['<nox:edit path="/b.js"><find>B</find><replace>B2</replace></nox:edit>', "<nox:done>fixed b</nox:done>"],
+    coding: ['<nox:write path="/a.js">\nA\n</nox:write><nox:write path="/b.js">\nB\n</nox:write>', "<nox:done>built</nox:done>", '<nox:edit path="/b.js"><find>B</find><replace>B2</replace></nox:edit>', "<nox:done>fixed b</nox:done>"],
   });
   const r = await runAgent("build a full-stack app", [], h.deps);
-  assert.deepEqual(h.calls.map((c) => c.role), ["planning", "coding", "coding", "engineering", "engineering"]);
+  assert.deepEqual(h.calls.map((c) => c.role), ["planning", "coding", "coding", "coding", "coding"]);
   assert.equal(h.vfs.files["/b.js"], "B2");
   assert.match(r.summary, /built[\s\S]*Review: fixed b/);
 });

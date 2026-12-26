@@ -1,5 +1,6 @@
 import "server-only";
 import { spawn } from "child_process";
+import { lookup } from "dns/promises";
 import { accessSync, constants as fsConstants, existsSync } from "fs";
 import type {
   ModelAssignment,
@@ -16,6 +17,8 @@ import {
   needsClientOllama,
 } from "./shared";
 import { getCachedReachability, setCachedReachability } from "./cache";
+import { assertSafeEndpoint, assertSafeResolution } from "../endpoint-guard";
+import { childEnv, localBinariesAllowed } from "../local-only";
 
 const PROVIDER_TIMEOUT_MS = 15_000;
 const PROVIDER_RETRY_DELAY_MS = 200; // Reduced from 400 for faster backoff
@@ -151,6 +154,14 @@ function buildGeminiRequestInit(apiKey: string, method: string, body?: unknown):
   return init;
 }
 
+/** Server-side requests: no redirects followed, and domain names must not point inside our network. */
+async function guardedFetch(url: string, init: RequestInit): Promise<Response> {
+  if (!localBinariesAllowed()) {
+    await assertSafeResolution(url, (host) => lookup(host, { all: true }));
+  }
+  return fetch(url, { ...init, redirect: "error" });
+}
+
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = PROVIDER_TIMEOUT_MS): Promise<Response> {
   // Node.js fetch (undici) has built-in connection pooling and keep-alive by default
   // We add keep-alive headers to ensure optimal connection reuse
@@ -158,7 +169,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = PROV
     ...init.headers,
     'Connection': 'keep-alive',
   };
-  return fetch(url, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) });
+  return guardedFetch(url, { ...init, headers, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
 }
 
 async function fetchWithRetry(url: string, init: RequestInit, timeoutMs = PROVIDER_TIMEOUT_MS): Promise<Response> {
@@ -357,10 +368,23 @@ export async function testAssignment(a: ModelAssignment): Promise<TestResult> {
   if (a.connectionType === "LOCAL") {
     // For ollama: actually ping the HTTP API to verify it's reachable.
     if (a.provider === "ollama") {
-      return await testOllamaConnection(a.modelName, resolveEndpoint(a));
+      const endpoint = resolveEndpoint(a) || "http://127.0.0.1:11434";
+      try {
+        assertSafeEndpoint(endpoint, !localBinariesAllowed());
+      } catch (err) {
+        return { ok: false, status: "error", message: (err as Error).message };
+      }
+      return await testOllamaConnection(a.modelName, endpoint);
     }
     // For llamacpp/llamafile: actually verify the binary exists on disk and
     // is executable, rather than assuming the path is valid.
+    if (!localBinariesAllowed()) {
+      return {
+        ok: false,
+        status: "error",
+        message: "Local CLI models are turned off on this server. Run NOX on your own machine, or set NOX_LOCAL_TERMINAL=1 there.",
+      };
+    }
     if (!a.cliPath || !existsSync(a.cliPath)) {
       return {
         ok: false,
@@ -506,7 +530,7 @@ async function quickApiReachabilityCheck(
   // Use the saved apiEndpoint (the legacy `endpoint` field is stripped on save).
   let endpoint: string | undefined;
   try {
-    endpoint = resolveEndpoint(assignment) ?? assignment.endpoint;
+    endpoint = resolveEndpoint(assignment);
   } catch (err) {
     return { canFinish: false, reason: (err as Error).message };
   }
@@ -538,7 +562,8 @@ async function quickApiReachabilityCheck(
       const url = endpoint
         ? `${endpoint.replace(/\/$/, "")}/models`
         : endpoints.anthropic;
-      res = await fetch(url, {
+      res = await guardedFetch(url, {
+        redirect: "error",
         method: "GET",
         headers: {
           "x-api-key": apiKey,
@@ -550,7 +575,8 @@ async function quickApiReachabilityCheck(
       // Gemini uses key as query param.
       const root = (endpoint || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
       const base = root.endsWith("/models") ? root : `${root}/models`;
-      res = await fetch(`${base}?key=${encodeURIComponent(apiKey)}`, {
+      res = await guardedFetch(`${base}?key=${encodeURIComponent(apiKey)}`, {
+        redirect: "error",
         method: "GET",
         signal: AbortSignal.timeout(8_000),
       });
@@ -559,7 +585,8 @@ async function quickApiReachabilityCheck(
       const url = endpoint
         ? `${endpoint.replace(/\/$/, "")}/models`
         : endpoints[provider] || endpoints.openai;
-      res = await fetch(url, {
+      res = await guardedFetch(url, {
+        redirect: "error",
         method: "GET",
         headers: { Authorization: `Bearer ${apiKey}` },
         signal: AbortSignal.timeout(8_000),
@@ -660,7 +687,7 @@ export async function callModel(
     try {
       assignment = {
         ...rawAssignment,
-        endpoint: resolveEndpoint(rawAssignment) ?? rawAssignment.endpoint,
+        endpoint: resolveEndpoint(rawAssignment),
       };
       const result = await Promise.race([
         assignment.provider === "gemini" && opts.onChunk
@@ -944,6 +971,7 @@ async function callZaiHttpFallback(
 
   try {
     const res = await fetch(url, {
+      redirect: "error",
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1114,7 +1142,7 @@ export async function callGeminiStreaming(
     generationConfig: { maxOutputTokens: maxTok() },
   });
 
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(DEFAULT_TIMEOUTS.GENERATION) });
+  const res = await guardedFetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(DEFAULT_TIMEOUTS.GENERATION) });
   if (!res.ok || !res.body) {
     const body = await res.text().catch(() => res.statusText);
     throw new Error(classifyProviderError("gemini", res.status, body).message);
@@ -1321,7 +1349,8 @@ export async function testOllamaConnection(
 
   try {
     // Step 1: ping /api/tags to verify ollama is running.
-    const res = await fetch(`${base}/api/tags`, {
+    const res = await guardedFetch(`${base}/api/tags`, {
+      redirect: "error",
       method: "GET",
       signal: AbortSignal.timeout(10_000),
     });
@@ -1511,6 +1540,7 @@ async function callLocalCli(
   }
 
   // llamacpp / llamafile: subprocess call.
+  if (!localBinariesAllowed()) throw new Error("Local CLI models are turned off on this server. Run NOX on your own machine, or set NOX_LOCAL_TERMINAL=1 there.");
   if (!cliPath) {
     throw new Error(
       `No CLI path configured for ${provider}/${modelName}. Add one in Advanced Customization.`
@@ -1547,7 +1577,7 @@ async function callLocalCli(
     // signals. Each time new stdout data arrives, the timeout clock resets
     // (up to a hard ceiling of 3x the configured timeout).
     const result = await spawnWithHeartbeat(cliPath, args, {
-      env: { ...process.env },
+      env: childEnv() as NodeJS.ProcessEnv,
     }, timeoutMs || DEFAULT_TIMEOUTS.LOCAL);
     // LOCAL CLI models don't return token usage "" return text only.
     return { text: result.stdout.trim(), heartbeats: result.heartbeats };
@@ -1592,7 +1622,8 @@ async function callOllamaHttp(
     .map((data) => data.replace(/^data:image\/[^;]+;base64,/, ""));
 
   try {
-    const res = await fetch(url, {
+    const res = await guardedFetch(url, {
+      redirect: "error",
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

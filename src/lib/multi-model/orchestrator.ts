@@ -5,6 +5,7 @@ import {
   buildEngineeringContext,
   runEngineeringVerification,
 } from "@/lib/engineering-workspace";
+import { openResume, sealPending } from "./resume-seal";
 import {
   type FeatureId,
   type SpecialistId,
@@ -58,6 +59,14 @@ function buildPromptFromMessages(
 
   const lastUser = [...messages].reverse().find((m) => m.role === "user");
   return `${systemHint}\n\nUser: ${lastUser?.content || ""}\nAssistant:`;
+}
+
+/** The Host's last step: the question plus what the specialist answered. */
+function buildSynthesisPrompt(messages: ChatMessage[]): string {
+  const lastUser = messages.map((m) => m.role).lastIndexOf("user");
+  const replies = messages.slice(lastUser + 1).map((m) => m.content).join("\n\n");
+  const base = buildPromptFromMessages(messages, "host");
+  return `${base.slice(0, -"\nAssistant:".length)}\n\n${replies}\nAssistant:`;
 }
 
 function resolvePlan(
@@ -331,7 +340,7 @@ async function classifyIntent(
   };
 }
 
-export async function dispatch(
+async function dispatchUnsealed(
   userId: string,
   messages: ChatMessage[],
   opts: {
@@ -783,7 +792,7 @@ Return these sections clearly so Host can verify and synthesize the result.]`,
             hostAssignment,
             classification,
             highImpactApproved: true,
-            finalMessages: [...messages, { role: "assistant", content: `Specialist ${specialistId} responded with:\n\n[awaiting local Ollama completion]\n\nReply to the user, incorporating the specialist's work.` }],
+            baseMessages: messages,
           },
         },
       };
@@ -828,37 +837,6 @@ Return these sections clearly so Host can verify and synthesize the result.]`,
         }\nReply to the user, incorporating the specialist's work. Never claim verification passed unless the report contains PASS for that exact command.`,
       },
     ];
-    if (needsClientOllama(hostAssignment)) {
-      return {
-        ok: true,
-        mode: doc.mode,
-        steps: [],
-        finalReply: "",
-        multiAgent: true,
-        confirmationRequired: false,
-        pendingClientExec: {
-          stepId: crypto.randomUUID(),
-          endpoint: resolveEndpoint(hostAssignment) || "",
-          model: hostAssignment.modelName,
-          prompt: buildPromptFromMessages(finalMessages, "host"),
-          resumeContext: {
-            mode: doc.mode,
-            stage: "synthesize",
-            messages: finalMessages,
-            role: "host",
-            assignment: hostAssignment,
-            specialistId,
-            workspace,
-          },
-        },
-      };
-    }
-    const finalResult = await callModel(hostAssignment, finalMessages, {
-      timeoutMs: hostTimeout,
-      role: "host",
-      onChunk: opts.onChunk ? (text) => opts.onChunk!("host", text) : undefined,
-    });
-
     // Log specialist step
     steps.push({
       role: specialistId,
@@ -878,6 +856,38 @@ Return these sections clearly so Host can verify and synthesize the result.]`,
       cost: specialistResult.tokens
         ? computeCost(specialistResult.tokens, specialistAssignment.modelName)
         : undefined,
+    });
+
+    if (needsClientOllama(hostAssignment)) {
+      return {
+        ok: true,
+        mode: doc.mode,
+        steps: [],
+        finalReply: "",
+        multiAgent: true,
+        confirmationRequired: false,
+        pendingClientExec: {
+          stepId: crypto.randomUUID(),
+          endpoint: resolveEndpoint(hostAssignment) || "",
+          model: hostAssignment.modelName,
+          prompt: buildSynthesisPrompt(finalMessages),
+          resumeContext: {
+            mode: doc.mode,
+            stage: "synthesize",
+            messages: finalMessages,
+            role: "host",
+            assignment: hostAssignment,
+            specialistId,
+            specialistStep: steps[steps.length - 1],
+            workspace,
+          },
+        },
+      };
+    }
+    const finalResult = await callModel(hostAssignment, finalMessages, {
+      timeoutMs: hostTimeout,
+      role: "host",
+      onChunk: opts.onChunk ? (text) => opts.onChunk!("host", text) : undefined,
     });
 
     // Log synthesize step
@@ -1209,7 +1219,7 @@ Return these sections clearly so Host can verify and synthesize the result.]`,
   };
 }
 
-export async function resumeDispatch(
+async function resumeUnsealed(
   userId: string,
   _stepId: string,
   resultText: string,
@@ -1371,146 +1381,13 @@ export async function resumeDispatch(
         };
       }
 
-      const specialistId = classification.specialist as SpecialistId;
-      const specialistAssignment = doc.specialistConfigs?.[specialistId] || emptyAssignment();
-      const specialistTimeout = timeoutOverrides[specialistAssignment.connectionType] || DEFAULT_TIMEOUTS[specialistAssignment.connectionType];
-      const workspace = buildWorkspace(specialistId, classification);
-      const truncated = truncateForContext(messages);
-      const specialistMessages: ChatMessage[] = [
-        ...truncated.messages,
-        {
-          role: "assistant",
-          content: `[Host routed this to the ${specialistId} specialist (confidence: ${Math.round(classification.confidence * 100)}%). Fulfill the request through this workspace pipeline:
-1. PLAN: state the concrete steps.
-2. FILES: identify files or inputs involved; do not claim files were changed unless tools actually changed them.
-3. EXECUTION: perform or describe the specialist work.
-4. VERIFICATION: check the result and list remaining risks.
-Return these sections clearly so Host can verify and synthesize the result.]`,
-        },
-      ];
-
-      if (needsClientOllama(specialistAssignment)) {
-        return {
-          ok: true,
-          mode: doc.mode,
-          steps: [],
-          finalReply: "",
-          multiAgent: true,
-          confirmationRequired: false,
-          orchestrationState: "processing",
-          orchestrationStage: "agent_workspace",
-          workspace,
-          pendingClientExec: {
-            stepId: crypto.randomUUID(),
-            endpoint: resolveEndpoint(specialistAssignment) || "",
-            model: specialistAssignment.modelName,
-            prompt: buildPromptFromMessages(specialistMessages, specialistId, specialistId),
-            resumeContext: {
-              mode: doc.mode,
-              stage: "specialist",
-              messages: specialistMessages,
-              specialistId,
-              role: specialistId,
-              intent: specialistId,
-              assignment: specialistAssignment,
-              hostAssignment,
-              finalMessages: [
-                ...messages,
-                { role: "assistant", content: `Specialist ${specialistId} responded with:\n\n[awaiting local Ollama completion]\n\nReply to the user, incorporating the specialist's work.` },
-              ],
-            },
-          },
-        };
-      }
-
-      const specialistResult = await callModel(specialistAssignment, specialistMessages, {
-        timeoutMs: specialistTimeout,
-        role: specialistId,
-        intent: specialistId,
+      // A specialist is needed: ask the user to confirm (and approve high-impact
+      // actions) exactly as when the Host runs on the server.
+      return dispatchUnsealed(userId, messages, {
+        config: doc,
+        feature: ctx.feature as FeatureId | undefined,
+        cachedClassification: classification,
       });
-      const specialistStep: DispatchStep = {
-        role: specialistId,
-        model: specialistAssignment.modelName,
-        provider: specialistAssignment.provider,
-        connectionType: specialistAssignment.connectionType,
-        intent: specialistId,
-        input: truncated.truncated ? `(routed by host, context truncated: ${truncated.originalTokens}→${truncated.keptTokens} tokens)` : "(routed by host)",
-        output: specialistResult.output,
-        latencyMs: specialistResult.latencyMs,
-        retries: specialistResult.retries,
-        timedOut: specialistResult.timedOut,
-        lastError: specialistResult.lastError,
-        tokens: specialistResult.tokens,
-        cost: specialistResult.tokens ? computeCost(specialistResult.tokens, specialistAssignment.modelName) : undefined,
-      };
-
-      const finalMessages: ChatMessage[] = [
-        ...messages,
-        {
-          role: "assistant",
-          content: `Specialist ${specialistId} responded with:\n\n${specialistResult.output}\n\nReply to the user, incorporating the specialist's work.`,
-        },
-      ];
-
-      if (needsClientOllama(hostAssignment)) {
-        return {
-          ok: true,
-          mode: doc.mode,
-          steps: [specialistStep],
-          finalReply: "",
-          multiAgent: true,
-          confirmationRequired: false,
-          pendingClientExec: {
-            stepId: crypto.randomUUID(),
-            endpoint: resolveEndpoint(hostAssignment) || "",
-            model: hostAssignment.modelName,
-            prompt: buildPromptFromMessages(finalMessages, "host"),
-            resumeContext: {
-              mode: doc.mode,
-              stage: "synthesize",
-              messages: finalMessages,
-              role: "host",
-              assignment: hostAssignment,
-              specialistStep,
-              workspace,
-              intent: "synthesize",
-            },
-          },
-        };
-      }
-
-      const hostTimeout = timeoutOverrides[hostAssignment.connectionType] || DEFAULT_TIMEOUTS[hostAssignment.connectionType];
-      const hostResult = await callModel(hostAssignment, finalMessages, {
-        timeoutMs: hostTimeout,
-        role: "host",
-        intent: "synthesize",
-      });
-      const hostStep: DispatchStep = {
-        role: "host",
-        model: hostAssignment.modelName,
-        provider: hostAssignment.provider,
-        connectionType: hostAssignment.connectionType,
-        intent: "synthesize",
-        input: "(specialist response)",
-        output: hostResult.output,
-        latencyMs: hostResult.latencyMs,
-        retries: hostResult.retries,
-        timedOut: hostResult.timedOut,
-        lastError: hostResult.lastError,
-        tokens: hostResult.tokens,
-        cost: hostResult.tokens ? computeCost(hostResult.tokens, hostAssignment.modelName) : undefined,
-      };
-      return {
-        ok: true,
-        mode: doc.mode,
-        steps: [specialistStep, hostStep],
-        finalReply: hostResult.output || specialistResult.output,
-        multiAgent: true,
-        confirmationRequired: false,
-        orchestrationState: "completed",
-        orchestrationStage: "final",
-        workspace,
-      };
     }
     case "specialist": {
       const specialistId = String(ctx.specialistId || ctx.role || "specialist");
@@ -1519,13 +1396,17 @@ Return these sections clearly so Host can verify and synthesize the result.]`,
         "assignment",
         doc.specialistConfigs?.[specialistId as SpecialistId]
       );
+      // The user's conversation, without the routing notes added for the specialist.
+      const baseMessages = Array.isArray(ctx.baseMessages)
+        ? (ctx.baseMessages as ChatMessage[])
+        : messages;
       const specialistStep: DispatchStep = {
         role: specialistId,
         model: specialistAssignment.modelName,
         provider: specialistAssignment.provider,
         connectionType: specialistAssignment.connectionType,
         intent: specialistId,
-        input: messages[messages.length - 1]?.content || "",
+        input: baseMessages[baseMessages.length - 1]?.content || "",
         output,
         latencyMs: 0,
         retries: 0,
@@ -1552,28 +1433,17 @@ Return these sections clearly so Host can verify and synthesize the result.]`,
           verificationResults,
         };
       }
-      let finalMessages: ChatMessage[] = Array.isArray(ctx.finalMessages)
-        ? (ctx.finalMessages as ChatMessage[])
-        : [
-            ...messages,
-            {
-              role: "assistant",
-              content: `Specialist ${specialistId} responded with:\n\n${output}\n\n${
-                specialistId === "engineering"
-                  ? `Engineering workspace report:\nChanged files: ${workspace.changedFiles?.join(", ") || "(none)"}\nVerification:\n${workspace.verificationResults?.map((result) => `${result.ok ? "PASS" : "FAIL"} ${result.command}\n${result.output}`).join("\n") || "Not run"}`
-                  : ""
-              }\nReply to the user, incorporating the specialist's work. Never claim verification passed unless the report contains PASS for that exact command.`,
-            },
-          ];
-      if (specialistId === "engineering") {
-        finalMessages = [
-          ...finalMessages,
-          {
-            role: "assistant",
-            content: `Engineering workspace report:\nChanged files: ${workspace.changedFiles?.join(", ") || "(none)"}\nVerification:\n${workspace.verificationResults?.map((result) => `${result.ok ? "PASS" : "FAIL"} ${result.command}\n${result.output}`).join("\n") || "Not run"}\nNever claim verification passed unless the report contains PASS for that exact command.`,
-          },
-        ];
-      }
+      const finalMessages: ChatMessage[] = [
+        ...baseMessages,
+        {
+          role: "assistant",
+          content: `Specialist ${specialistId} responded with:\n\n${output}\n\n${
+            specialistId === "engineering"
+              ? `Engineering workspace report:\nChanged files: ${workspace.changedFiles?.join(", ") || "(none)"}\nVerification:\n${workspace.verificationResults?.map((result) => `${result.ok ? "PASS" : "FAIL"} ${result.command}\n${result.output}`).join("\n") || "Not run"}`
+              : ""
+          }\nReply to the user, incorporating the specialist's work. Never claim verification passed unless the report contains PASS for that exact command.`,
+        },
+      ];
       const hostTimeout = timeoutOverrides[hostAssignment.connectionType] || DEFAULT_TIMEOUTS[hostAssignment.connectionType];
       if (needsClientOllama(hostAssignment)) {
         return {
@@ -1590,7 +1460,7 @@ Return these sections clearly so Host can verify and synthesize the result.]`,
             stepId: crypto.randomUUID(),
             endpoint: resolveEndpoint(hostAssignment) || "",
             model: hostAssignment.modelName,
-            prompt: buildPromptFromMessages(finalMessages, "host"),
+            prompt: buildSynthesisPrompt(finalMessages),
             resumeContext: {
               mode: doc.mode,
               stage: "synthesize",
@@ -1598,6 +1468,7 @@ Return these sections clearly so Host can verify and synthesize the result.]`,
               role: "host",
               assignment: hostAssignment,
               specialistStep,
+              workspace,
               intent: "synthesize",
             },
           },
@@ -1665,6 +1536,9 @@ Return these sections clearly so Host can verify and synthesize the result.]`,
         finalReply: output || "Local model call completed.",
         multiAgent: !!specialistStep,
         confirmationRequired: false,
+        ...(specialistStep
+          ? { workspace, orchestrationState: "completed" as const, orchestrationStage: "final" as const }
+          : {}),
       };
     }
     default:
@@ -1697,4 +1571,29 @@ export async function agentComplete(
     callApi(assignment, system, messages.filter((m) => m.role !== "system"))
   );
   return { text: result.text, tokens: result.tokens, provider: assignment.provider, model: assignment.modelName };
+}
+
+// Everything that leaves for, or comes back from, the browser goes through these two.
+function sealResult(userId: string, result: DispatchResult): DispatchResult {
+  return result.pendingClientExec
+    ? { ...result, pendingClientExec: sealPending(userId, result.pendingClientExec) }
+    : result;
+}
+
+export async function dispatch(...args: Parameters<typeof dispatchUnsealed>): Promise<DispatchResult> {
+  return sealResult(args[0], await dispatchUnsealed(...args));
+}
+
+export async function resumeDispatch(...args: Parameters<typeof resumeUnsealed>): Promise<DispatchResult> {
+  const [userId, stepId, resultText, fromBrowser, tokens, latencyMs, config] = args;
+  const ctx = openResume(userId, stepId, fromBrowser);
+  // API keys are never sent out, so put them back from the saved config.
+  const doc = config || (await getConfigInternal(userId));
+  if (ctx.hostAssignment) ctx.hostAssignment.apiKey = doc.hostConfig?.apiKey;
+  if (ctx.assignment) {
+    const role = String(ctx.specialistId || ctx.role || "");
+    const saved = role === "host" ? doc.hostConfig : doc.specialistConfigs?.[role as SpecialistId];
+    if (saved) ctx.assignment.apiKey = saved.apiKey;
+  }
+  return sealResult(userId, await resumeUnsealed(userId, stepId, resultText, ctx, tokens, latencyMs, config));
 }
