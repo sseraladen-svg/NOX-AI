@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openResume, sealPending } from "../src/lib/multi-model/resume-seal.ts";
-import { assertSafeEndpoint } from "../src/lib/endpoint-guard.ts";
+import { assertSafeEndpoint, assertSafeResolution } from "../src/lib/endpoint-guard.ts";
 import { sameDestination } from "../src/lib/key-reuse.ts";
-import { engineeringWorkspaceAllowed, localBinariesAllowed } from "../src/lib/local-only.ts";
+import { engineeringWorkspaceAllowed, localBinariesAllowed, signupAllowed } from "../src/lib/local-only.ts";
 
 const image = { data: "aW1hZ2U=", mimeType: "image/png" };
 const pending = () => ({
@@ -13,7 +13,7 @@ const pending = () => ({
     stage: "specialist",
     hostAssignment: { modelName: "m", apiKey: "sk-secret-value" },
     messages: [{ role: "user", content: "private text", image }, { role: "assistant", content: "routed" }],
-    finalMessages: [{ role: "user", content: "private text", image }],
+    baseMessages: [{ role: "user", content: "private text", image }],
   },
 });
 
@@ -33,7 +33,7 @@ test("resume restores the context and images, without the key", () => {
   const ctx = openResume("u1", "s1", JSON.parse(JSON.stringify(out)));
   assert.equal(ctx.stage, "specialist");
   assert.deepEqual(ctx.messages[0].image, image);
-  assert.deepEqual(ctx.finalMessages[0].image, image);
+  assert.deepEqual(ctx.baseMessages[0].image, image);
   assert.equal(ctx.hostAssignment.apiKey, undefined);
 });
 
@@ -79,4 +79,20 @@ test("more private forms and query strings are rejected", () => {
   for (const u of ["http://100.64.0.1", "http://[::127.0.0.1]", "http://[fe90::1]", "http://[64:ff9b::a9fe:a9fe]", "http://10.0.0.1/x?y="]) {
     assert.throws(() => assertSafeEndpoint(u, true, "production"), u);
   }
+});
+
+test("a server that runs local programs accepts only its first account", () => {
+  assert.equal(signupAllowed(0, { NOX_LOCAL_TERMINAL: "1" }), true);
+  assert.equal(signupAllowed(1, { NOX_LOCAL_TERMINAL: "1" }), false);
+  assert.equal(signupAllowed(1, {}), true);
+  assert.equal(signupAllowed(1, { NOX_LOCAL_TERMINAL: "1", VERCEL: "1" }), true);
+});
+
+test("domain names pointing inside the network are refused in production", async () => {
+  const to = (...addresses) => async () => addresses.map((address) => ({ address }));
+  for (const address of ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "fd00::1", "::ffff:127.0.0.1"]) {
+    await assert.rejects(assertSafeResolution("https://evil.example/v1", to("93.184.216.34", address), "production"), address);
+  }
+  await assertSafeResolution("https://api.example.com/v1", to("93.184.216.34", "2606:4700::1111"), "production");
+  await assertSafeResolution("https://evil.example", to("127.0.0.1"), "development");
 });

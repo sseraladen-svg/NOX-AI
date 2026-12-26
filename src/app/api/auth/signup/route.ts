@@ -2,6 +2,7 @@ import { NextRequest,NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hashPassword,setSessionCookie,createSessionToken } from "@/lib/auth";
 import { isRateLimited,getClientIp,RATE_LIMITS } from "@/lib/rate-limit";
+import { signupAllowed } from "@/lib/local-only";
 
 export const runtime = "nodejs";
 
@@ -61,6 +62,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { ok: false, error: "Password must be at least 8 characters." },
         { status: 400 }
+      );
+    }
+
+    if (!signupAllowed(await db.user.count())) {
+      return NextResponse.json(
+        { ok: false, error: "Sign-up is closed: this server can run local programs, so it allows one account." },
+        { status: 403 }
       );
     }
 

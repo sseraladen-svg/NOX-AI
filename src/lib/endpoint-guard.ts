@@ -38,3 +38,20 @@ export function assertSafeEndpoint(
   }
   return raw;
 }
+
+type Lookup = (hostname: string) => Promise<{ address: string }[]>;
+
+/** Applies the same rules to the addresses a domain name points to. */
+export async function assertSafeResolution(
+  raw: string,
+  lookup: Lookup,
+  nodeEnv: string | undefined = process.env.NODE_ENV
+): Promise<void> {
+  if (nodeEnv !== "production") return;
+  const host = new URL(raw).hostname.replace(/\.+$/, "");
+  if (host.startsWith("[") || /^[\d.]+$/.test(host)) return; // literal address, already checked
+  for (const { address } of await lookup(host)) {
+    const literal = address.includes(":") ? `[${address.split("%")[0]}]` : address;
+    assertSafeEndpoint(`http://${literal}`, true, nodeEnv);
+  }
+}

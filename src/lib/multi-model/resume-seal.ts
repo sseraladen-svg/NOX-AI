@@ -39,7 +39,7 @@ export function sealPending<T extends Pending>(userId: string, pending: T): T {
 
   // Images only present in finalMessages are also in messages, except after a
   // specialist step, so collect from both.
-  const all = [...messages, ...(Array.isArray(ctx.finalMessages) ? (ctx.finalMessages as Msg[]) : [])];
+  const all = [...messages, ...(Array.isArray(ctx.baseMessages) ? (ctx.baseMessages as Msg[]) : [])];
   const seen = new Set<string>();
   const forBrowser: Msg[] = [];
   all.forEach((m, i) => {
@@ -83,7 +83,7 @@ export function openResume(userId: string, stepId: string, fromBrowser: unknown)
   for (const m of Array.isArray(input.messages) ? (input.messages as Msg[]) : []) {
     if (m && isImage(m.image)) images.set(sha(m.image.data), m.image.data);
   }
-  for (const list of [data.ctx.messages, data.ctx.finalMessages]) {
+  for (const list of [data.ctx.messages, data.ctx.baseMessages]) {
     if (!Array.isArray(list)) continue;
     for (const m of list as Msg[]) {
       if (!m.image?.sha) continue;
