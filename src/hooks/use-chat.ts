@@ -97,12 +97,18 @@ export function useChat() {
     });
   }, [convs.activeMessages, sending]);
 
+  const shownConfirmation = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (confirmOpen || highImpactOpen) return;
-    const pending = [...convs.activeMessages].reverse().find(
-      (message) => message.orchestration?.state === "waiting_confirmation"
-    );
-    if (!pending?.orchestration?.classification) return;
+    // Only an unanswered request (still the last message) reopens the dialog.
+    const pending = convs.activeMessages[convs.activeMessages.length - 1];
+    if (pending?.orchestration?.state !== "waiting_confirmation" || !pending.orchestration.classification) return;
+    if (confirmOpen || highImpactOpen) {
+      shownConfirmation.current = pending.id;
+      return;
+    }
+    // Do not reopen a dialog that was already answered or closed.
+    if (sending || shownConfirmation.current === pending.id) return;
+    shownConfirmation.current = pending.id;
     setConfirmClassification(pending.orchestration.classification);
     setPendingClassification(pending.orchestration.classification);
     setPendingText(pending.orchestration.request || null);
@@ -110,7 +116,7 @@ export function useChat() {
     setHighImpactActions(pending.orchestration.highImpactActions || []);
     if (pending.orchestration.approvalId) setHighImpactOpen(true);
     else setConfirmOpen(true);
-  }, [convs.activeMessages, confirmOpen, highImpactOpen]);
+  }, [convs.activeMessages, confirmOpen, highImpactOpen, sending]);
 
   const ensureConversation = async (
     mode: Mode | string,
@@ -199,20 +205,12 @@ export function useChat() {
 
     // Read CURRENT activeMessages from the store - not the stale closure.
     const currentMessages = useConversations.getState().activeMessages;
-    const userMessageAlreadyInHistory =
-      confirmMultiAgent || mm.mode === "MULTI";
-
     // The workspace snapshot (open file, selection, file list) is appended to the latest user
     // message in the payload only; it is never shown or stored. Applies on confirm re-dispatch too.
     const apiMessages = injectEditorContext([
       ...currentMessages
         .filter((m) => !m.error)
         .map((m) => ({ role: m.role, content: m.content, image: m.image })),
-      // MULTI messages are appended locally above; confirmed requests also
-      // already include the user message from their first dispatch.
-      ...(userMessageAlreadyInHistory
-        ? []
-        : [{ role: "user" as const, content: text, image }]),
     ]);
 
     try {
@@ -636,9 +634,12 @@ export function useChat() {
             return;
           }
 
-          const resumed = await authFetch("/api/multi-model/dispatch-resume", {
+          const isGuest = Boolean(getGuestSessionId());
+          const resumed = await authFetch(isGuest ? "/api/guest/dispatch-resume" : "/api/multi-model/dispatch-resume", {
             method: "POST",
             body: {
+              ...(isGuest ? { guestSessionId: getGuestSessionId(), config: mm.asDoc() } : {}),
+              ...(isGuest && feature ? { feature } : {}),
               stepId: execCtx.stepId,
               resultText: local.text,
               resumeContext: execCtx.resumeContext,
