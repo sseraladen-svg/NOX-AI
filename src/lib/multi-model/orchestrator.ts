@@ -5,6 +5,7 @@ import {
   buildEngineeringContext,
   runEngineeringVerification,
 } from "@/lib/engineering-workspace";
+import { openResume, sealPending } from "./resume-seal";
 import {
   type FeatureId,
   type SpecialistId,
@@ -331,7 +332,7 @@ async function classifyIntent(
   };
 }
 
-export async function dispatch(
+async function dispatchUnsealed(
   userId: string,
   messages: ChatMessage[],
   opts: {
@@ -1209,7 +1210,7 @@ Return these sections clearly so Host can verify and synthesize the result.]`,
   };
 }
 
-export async function resumeDispatch(
+async function resumeUnsealed(
   userId: string,
   _stepId: string,
   resultText: string,
@@ -1697,4 +1698,29 @@ export async function agentComplete(
     callApi(assignment, system, messages.filter((m) => m.role !== "system"))
   );
   return { text: result.text, tokens: result.tokens, provider: assignment.provider, model: assignment.modelName };
+}
+
+// Everything that leaves for, or comes back from, the browser goes through these two.
+function sealResult(userId: string, result: DispatchResult): DispatchResult {
+  return result.pendingClientExec
+    ? { ...result, pendingClientExec: sealPending(userId, result.pendingClientExec) }
+    : result;
+}
+
+export async function dispatch(...args: Parameters<typeof dispatchUnsealed>): Promise<DispatchResult> {
+  return sealResult(args[0], await dispatchUnsealed(...args));
+}
+
+export async function resumeDispatch(...args: Parameters<typeof resumeUnsealed>): Promise<DispatchResult> {
+  const [userId, stepId, resultText, fromBrowser, tokens, latencyMs, config] = args;
+  const ctx = openResume(userId, stepId, fromBrowser);
+  // API keys are never sent out, so put them back from the saved config.
+  const doc = config || (await getConfigInternal(userId));
+  if (ctx.hostAssignment) ctx.hostAssignment.apiKey = doc.hostConfig?.apiKey;
+  if (ctx.assignment) {
+    const role = String(ctx.specialistId || ctx.role || "");
+    const saved = role === "host" ? doc.hostConfig : doc.specialistConfigs?.[role as SpecialistId];
+    if (saved) ctx.assignment.apiKey = saved.apiKey;
+  }
+  return sealResult(userId, await resumeUnsealed(userId, stepId, resultText, ctx, tokens, latencyMs, config));
 }

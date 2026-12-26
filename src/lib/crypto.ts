@@ -6,6 +6,9 @@ const IV_LEN = 12;
 
 function getRootKey(): Buffer {
   const configured = process.env.NOX_AI_SECRET || process.env.AUTH_SECRET;
+  if (!configured && process.env.NODE_ENV === "production") {
+    throw new Error("NOX_AI_SECRET or AUTH_SECRET must be set in production.");
+  }
   const secret = configured ||
     "nox-ai-dev-secret-please-override-in-production-32b";
   return crypto.createHash("sha256").update(secret).digest().subarray(0, KEY_LEN);

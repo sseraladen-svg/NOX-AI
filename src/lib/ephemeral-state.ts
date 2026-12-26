@@ -56,7 +56,8 @@ export async function markStepConsumed(userId: string, stepId: string): Promise<
   await withTable(() => db.ephemeralState.deleteMany({ where: { key, expiresAt: { lt: new Date() } } }));
   try {
     await db.ephemeralState.create({
-      data: { key, userId, expiresAt: new Date(Date.now() + TEN_MIN_MS) },
+      // Must outlive the sealed resume state (1 hour) so a step cannot be replayed.
+      data: { key, userId, expiresAt: new Date(Date.now() + 6 * TEN_MIN_MS) },
     });
     return true;
   } catch (err) {
